@@ -4,6 +4,7 @@ Jalankan di laptop:  streamlit run app.py
 File yang harus satu folder: app.py, fitur_cluster.py, model_obesitas.pkl,
 nhanes_obesitas_clean.csv, pembagian_data.csv
 """
+import io
 import joblib
 import numpy as np
 import pandas as pd
@@ -186,6 +187,20 @@ def periksa_csv(data):
     return None, pesan, bersih
 
 
+def baca_csv(berkas):
+    """Membaca CSV dengan pemisah koma ATAU titik koma (Excel berbahasa Indonesia menyimpan CSV dengan ';'
+    dan desimal ','). Hasil: DataFrame, atau None jika gagal."""
+    try:
+        mentah = berkas.getvalue() if hasattr(berkas, "getvalue") else berkas.read()
+        teks = mentah.decode("utf-8-sig", errors="replace")
+        baris1 = teks.splitlines()[0] if teks.strip() else ""
+        if baris1.count(";") > baris1.count(","):
+            return pd.read_csv(io.StringIO(teks), sep=";", decimal=",")
+        return pd.read_csv(io.StringIO(teks))
+    except Exception:
+        return None
+
+
 def nama_segmen(latih, fitur_kmeans):
     """Menamai tiap segmen dari 2 ciri yang paling berbeda dibanding rata-rata semua responden."""
     rata, sd = latih[fitur_kmeans].mean(), latih[fitur_kmeans].std()
@@ -325,10 +340,9 @@ def tampil_csv(pk, latih, median):
     berkas = st.file_uploader("Unggah file CSV", type="csv")
     if berkas is None:
         return
-    try:
-        data = pd.read_csv(berkas)
-    except Exception:
-        st.error("File tidak bisa dibaca sebagai CSV. Pastikan formatnya .csv (dipisah koma).")
+    data = baca_csv(berkas)
+    if data is None:
+        st.error("File tidak bisa dibaca sebagai CSV. Pastikan formatnya .csv (dipisah koma atau titik koma).")
         return
     error, pesan, bersih = periksa_csv(data)
     if error:
