@@ -1,10 +1,10 @@
-"""Prototype prediksi tingkat obesitas untuk skrining awal (K-Means + XGBoost, NHANES 2017–2018).
+%%writefile app.py
+"""Prototype skrining tingkat obesitas (K-Means + XGBoost, NHANES 2017–2018).
 
 Jalankan di laptop:  streamlit run app.py
 File yang harus satu folder: app.py, fitur_cluster.py, model_obesitas.pkl,
 nhanes_obesitas_clean.csv, pembagian_data.csv
 """
-import io
 import joblib
 import numpy as np
 import pandas as pd
@@ -122,26 +122,6 @@ def prediksi_banyak(X, pk):
     return hasil
 
 
-def keyakinan(peluang):
-    """Tingkat keyakinan dari peluang tiap kelas (dict).
-    Rendah  : peluang tertinggi < 50% atau selisih dengan kelas kedua < 10 poin.
-    Tinggi  : peluang tertinggi >= 60%. Selain itu Sedang."""
-    urut = sorted(peluang.values(), reverse=True)
-    if urut[0] < 0.5 or urut[0] - urut[1] < 0.10:
-        return "Rendah"
-    return "Tinggi" if urut[0] >= 0.6 else "Sedang"
-
-
-def evaluasi_label(label_asli, prediksi_kelas, kelas):
-    """Jika CSV punya kolom label_asli: persentase benar & tabel asli vs tebakan."""
-    cocok = label_asli.isin(kelas)
-    if not cocok.any():
-        return None, None
-    benar = float((label_asli[cocok] == prediksi_kelas[cocok]).mean())
-    tabel = pd.crosstab(label_asli[cocok], prediksi_kelas[cocok], rownames=["Label asli"], colnames=["Prediksi"])
-    return benar, tabel.reindex(index=kelas, columns=kelas, fill_value=0)
-
-
 def peringatan(baris):
     """Daftar peringatan untuk 1 baris isian (Series berisi 21 kolom input): kosong & tidak wajar."""
     p = [f"**{NAMA_ISIAN[c]}** tidak diisi → diganti nilai tengah (median) data." for c in KOLOM_INPUT if pd.isna(baris.get(c))]
@@ -187,20 +167,6 @@ def periksa_csv(data):
     return None, pesan, bersih
 
 
-def baca_csv(berkas):
-    """Membaca CSV dengan pemisah koma ATAU titik koma (Excel berbahasa Indonesia menyimpan CSV dengan ';'
-    dan desimal ','). Hasil: DataFrame, atau None jika gagal."""
-    try:
-        mentah = berkas.getvalue() if hasattr(berkas, "getvalue") else berkas.read()
-        teks = mentah.decode("utf-8-sig", errors="replace")
-        baris1 = teks.splitlines()[0] if teks.strip() else ""
-        if baris1.count(";") > baris1.count(","):
-            return pd.read_csv(io.StringIO(teks), sep=";", decimal=",")
-        return pd.read_csv(io.StringIO(teks))
-    except Exception:
-        return None
-
-
 def nama_segmen(latih, fitur_kmeans):
     """Menamai tiap segmen dari 2 ciri yang paling berbeda dibanding rata-rata semua responden."""
     rata, sd = latih[fitur_kmeans].mean(), latih[fitur_kmeans].std()
@@ -232,25 +198,6 @@ def saran(X):
 
 
 # ================================================================ tampilan
-def batang(nilai, teks):
-    """Batang horizontal berwarna, urut Normal -> Overweight -> Obesitas.
-    nilai: dict kelas -> lebar (0–1); teks: dict kelas -> tulisan di kanan."""
-    for k, v in nilai.items():
-        st.markdown(f"<div style='display:flex;align-items:center;gap:10px;margin:4px 0'>"
-                    f"<span style='width:95px'>{k}</span>"
-                    f"<div style='flex:1;background:#e5e7eb;border-radius:6px;height:16px'>"
-                    f"<div style='width:{v * 100:.1f}%;background:{WARNA[k]};height:16px;border-radius:6px'></div></div>"
-                    f"<span style='width:70px;text-align:right'>{teks[k]}</span></div>", unsafe_allow_html=True)
-
-
-CATATAN_YAKIN = {
-    "Rendah": "Keyakinan model **rendah**: peluang kelas teratas di bawah 50% atau hampir sama dengan kelas lain. "
-              "Hasil sebaiknya dipastikan dengan menimbang berat dan mengukur tinggi badan.",
-    "Sedang": "Keyakinan model **sedang**. Tetap pastikan dengan menimbang berat dan mengukur tinggi badan.",
-    "Tinggi": "Keyakinan model **cukup tinggi**, tetapi tetap bukan diagnosis.",
-}
-
-
 def tampil_satu(pk, latih, median):
     st.write("Nilai awal adalah nilai tengah (median) responden NHANES, jadi kalau tidak tahu angkanya, biarkan saja. "
              "Untuk pertanyaan Ya/Tidak, pilih **Tidak tahu** jika tidak yakin.")
@@ -306,15 +253,12 @@ def tampil_satu(pk, latih, median):
                 f"<span style='font-size:30px;font-weight:700;color:{WARNA[kelas]}'>{kelas}</span>"
                 f"<span style='font-size:15px'> (peluang {peluang[kelas]:.0%})</span></div>", unsafe_allow_html=True)
     st.markdown("**Peluang tiap kelas**")
-    batang(peluang, {k: f"{p:.0%}" for k, p in peluang.items()})   # urutan Normal -> Overweight -> Obesitas
-    yakin = keyakinan(peluang)
-    (st.warning if yakin == "Rendah" else st.info)(CATATAN_YAKIN[yakin])
-    with st.expander("Cara membaca hasil"):
-        st.markdown("- Ketiga peluang dijumlahkan = 100%. Hasil akhir adalah kelas dengan peluang **tertinggi**.\n"
-                    "- Contoh: Obesitas 44% artinya, dari 100 orang NHANES dengan kebiasaan mirip, model "
-                    "memperkirakan sekitar 44 orang obesitas.\n"
-                    "- Model sengaja dibuat lebih peka terhadap Obesitas (untuk skrining), sehingga orang dengan "
-                    "berat normal juga bisa ditandai Obesitas. Umur dan aktivitas fisik paling memengaruhi hasil.")
+    for k, p in peluang.items():                         # urutan Normal -> Overweight -> Obesitas
+        st.markdown(f"<div style='display:flex;align-items:center;gap:10px;margin:4px 0'>"
+                    f"<span style='width:95px'>{k}</span>"
+                    f"<div style='flex:1;background:#eee;border-radius:6px;height:16px'>"
+                    f"<div style='width:{p * 100:.1f}%;background:{WARNA[k]};height:16px;border-radius:6px'></div></div>"
+                    f"<span style='width:45px;text-align:right'>{p:.0%}</span></div>", unsafe_allow_html=True)
     st.write("")
     st.markdown(f"**Segmen pola makan kamu: Segmen {seg + 1}** — {nama[seg]}")
     g = latih[latih["segmen"] == seg]
@@ -331,18 +275,17 @@ def tampil_satu(pk, latih, median):
 
 def tampil_csv(pk, latih, median):
     st.write("Untuk memprediksi **banyak orang sekaligus**. Unduh template, isi satu baris per orang, lalu unggah. "
-             "Kolom Ya/Tidak diisi **1** (ya) atau **0** (tidak); `jenis_kelamin` 1 = laki-laki, 0 = perempuan. "
-             "Kolom tambahan (mis. `nama`) akan ikut ditampilkan; jika ada kolom `label_asli` "
-             "(Normal/Overweight/Obesitas), hasil prediksi akan dibandingkan dengannya.")
+             "Kolom Ya/Tidak diisi **1** (ya) atau **0** (tidak); `jenis_kelamin` 1 = laki-laki, 0 = perempuan.")
     contoh = pd.DataFrame([median[KOLOM_INPUT].round(0)] * 3).reset_index(drop=True)
     st.download_button("Unduh template CSV", contoh.to_csv(index=False).encode("utf-8"),
                        "template_skrining_obesitas.csv", "text/csv")
     berkas = st.file_uploader("Unggah file CSV", type="csv")
     if berkas is None:
         return
-    data = baca_csv(berkas)
-    if data is None:
-        st.error("File tidak bisa dibaca sebagai CSV. Pastikan formatnya .csv (dipisah koma atau titik koma).")
+    try:
+        data = pd.read_csv(berkas)
+    except Exception:
+        st.error("File tidak bisa dibaca sebagai CSV. Pastikan formatnya .csv (dipisah koma).")
         return
     error, pesan, bersih = periksa_csv(data)
     if error:
@@ -350,47 +293,21 @@ def tampil_csv(pk, latih, median):
         return
     if pesan:
         st.warning("**Perhatian:**\n" + "\n".join(f"- {m}" for m in pesan))
-    pred = prediksi_banyak(siapkan_data(bersih, pk["fitur"]), pk)
-    pred["keyakinan"] = [keyakinan(dict(zip(pk["kelas"], r))) for r in pred[[f"peluang_{k}" for k in pk["kelas"]]].values]
-    data = data.reset_index(drop=True).drop(columns=[c for c in pred.columns if c in data.columns])
-    hasil = pd.concat([data, pred], axis=1)
-    hasil.index = hasil.index + 1                       # nomor baris mulai dari 1
+    hasil = pd.concat([data.reset_index(drop=True), prediksi_banyak(siapkan_data(bersih, pk["fitur"]), pk)], axis=1)
     st.success(f"{len(hasil)} baris berhasil diprediksi.")
-
+    st.dataframe(hasil[["prediksi", "segmen"] + [f"peluang_{k}" for k in pk["kelas"]] + KOLOM_INPUT[:3]])
     jml = hasil["prediksi"].value_counts().reindex(pk["kelas"], fill_value=0)
-    kolom = st.columns(4)
-    kolom[0].metric("Total baris", len(hasil))
-    for i, k in enumerate(pk["kelas"]):
-        kolom[i + 1].metric(k, f"{jml[k]} orang")
-    st.markdown("**Jumlah prediksi per kelas**")
-    batang({k: jml[k] / len(hasil) for k in pk["kelas"]}, {k: f"{jml[k]} ({jml[k] / len(hasil):.0%})" for k in pk["kelas"]})
-    rendah = int((hasil["keyakinan"] == "Rendah").sum())
-    if rendah:
-        st.caption(f"{rendah} dari {len(hasil)} baris memiliki keyakinan model rendah; hasilnya perlu dipastikan "
-                   "dengan pengukuran berat dan tinggi badan.")
-
-    tambahan = [c for c in data.columns if c not in KOLOM_INPUT]       # mis. kolom nama/skenario/label_asli
-    st.markdown("**Hasil per baris**")
-    st.dataframe(hasil[tambahan + ["prediksi", "keyakinan", "segmen"] + [f"peluang_{k}" for k in pk["kelas"]]
-                       + KOLOM_INPUT[:3]])
-
-    if "label_asli" in hasil.columns:
-        benar, tabel = evaluasi_label(hasil["label_asli"].astype(str).str.strip(), hasil["prediksi"], pk["kelas"])
-        if benar is not None:
-            st.markdown("**Perbandingan dengan label asli**")
-            st.write(f"Prediksi yang sama dengan label asli: **{benar:.0%}**")
-            st.dataframe(tabel)
+    st.markdown("**Ringkasan:** " + ", ".join(f"{k} {v} orang" for k, v in jml.items()))
     st.download_button("Unduh hasil prediksi (CSV)", hasil.to_csv(index=False).encode("utf-8"),
                        "hasil_skrining_obesitas.csv", "text/csv")
 
 
 def main():
-    st.set_page_config(page_title="Prediksi Tingkat Obesitas", page_icon="🥗", layout="centered")
+    st.set_page_config(page_title="Skrining Tingkat Obesitas", page_icon="🥗", layout="centered")
     pk, latih = st.cache_resource(muat_semua)()
     median = latih[pk["fitur"]].median()
 
-    st.title("🥗 Prediksi Tingkat Obesitas")
-    st.markdown("Skrining awal berdasarkan **pola makan, suplemen, dan aktivitas fisik**.")
+    st.title("🥗 Skrining Tingkat Obesitas dari Kebiasaan Sehari-hari")
     st.caption(f"Model: {pk['nama']} + K-Means ({pk['K']} segmen pola makan) · data NHANES 2017–2018")
     st.warning("Hasil ini hanya **skrining awal**, bukan diagnosis. Untuk kepastian, ukur berat & tinggi badan "
                "dan konsultasikan dengan tenaga kesehatan.")
