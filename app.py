@@ -1,4 +1,3 @@
-%%writefile app.py
 """Prototype skrining tingkat obesitas (K-Means + XGBoost, NHANES 2017–2018).
 
 Jalankan di laptop:  streamlit run app.py
