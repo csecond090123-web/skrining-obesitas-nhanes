@@ -420,6 +420,17 @@ def batang(nilai, teks, kelas=("Normal", "Overweight", "Obesitas")):
     st.markdown(html, unsafe_allow_html=True)
 
 
+def jelaskan_peluang(peluang, kelas):
+    """Mengubah peluang dict menjadi kalimat ringkas berbasis pola responden NHANES."""
+    persen = [round(peluang[k] * 100) for k in kelas]
+    selisih = 100 - sum(persen)
+    if selisih != 0:
+        idx_maks = max(range(len(kelas)), key=lambda i: peluang[kelas[i]])
+        persen[idx_maks] += selisih
+    rincian = ", ".join(f"{p}% {k}" for k, p in zip(kelas, persen))
+    return f"Berdasarkan pola dari 3.546 responden NHANES, peluang profilmu: sekitar {rincian}."
+
+
 def tampil_beranda(pk, latih):
     st.markdown(
         f"<div class='hero-box'>"
@@ -604,6 +615,7 @@ def tampil_satu(pk, latih, median):
                     with st.container(border=True):
                         st.markdown("**Peluang tiap kelas**")
                         batang(peluang, {k: f"{peluang[k]:.0%}" for k in pk["kelas"]}, kelas=pk["kelas"])
+                        st.caption(jelaskan_peluang(peluang, pk["kelas"]))
 
                 kyk = keyakinan(peluang)
                 if kyk == "Rendah":
@@ -793,7 +805,7 @@ def main():
     inisialisasi_state(median)
 
     with st.sidebar:
-        st.title("🥗 Prediksi Obesitas")
+        st.title("🥗 Prediksi Tingkat Obesitas")
         st.caption(f"Model: {pk['nama']} + K-Means ({pk['K']} segmen)")
         st.divider()
         for kode, label in HALAMAN:
