@@ -1,4 +1,4 @@
-"""Prototype skrining tingkat obesitas (K-Means + XGBoost, NHANES 2017–2018).
+"""Prototype prediksi tingkat obesitas untuk skrining awal (K-Means + XGBoost, NHANES 2017–2018).
 
 Jalankan di laptop:  streamlit run app.py
 File yang harus satu folder: app.py, fitur_cluster.py, model_obesitas.pkl,
@@ -121,6 +121,26 @@ def prediksi_banyak(X, pk):
     return hasil
 
 
+def keyakinan(peluang):
+    """Tingkat keyakinan dari peluang tiap kelas (dict).
+    Rendah  : peluang tertinggi < 50% atau selisih dengan kelas kedua < 10 poin.
+    Tinggi  : peluang tertinggi >= 60%. Selain itu Sedang."""
+    urut = sorted(peluang.values(), reverse=True)
+    if urut[0] < 0.5 or urut[0] - urut[1] < 0.10:
+        return "Rendah"
+    return "Tinggi" if urut[0] >= 0.6 else "Sedang"
+
+
+def evaluasi_label(label_asli, prediksi_kelas, kelas):
+    """Jika CSV punya kolom label_asli: persentase benar & tabel asli vs tebakan."""
+    cocok = label_asli.isin(kelas)
+    if not cocok.any():
+        return None, None
+    benar = float((label_asli[cocok] == prediksi_kelas[cocok]).mean())
+    tabel = pd.crosstab(label_asli[cocok], prediksi_kelas[cocok], rownames=["Label asli"], colnames=["Prediksi"])
+    return benar, tabel.reindex(index=kelas, columns=kelas, fill_value=0)
+
+
 def peringatan(baris):
     """Daftar peringatan untuk 1 baris isian (Series berisi 21 kolom input): kosong & tidak wajar."""
     p = [f"**{NAMA_ISIAN[c]}** tidak diisi → diganti nilai tengah (median) data." for c in KOLOM_INPUT if pd.isna(baris.get(c))]
@@ -197,298 +217,65 @@ def saran(X):
 
 
 # ================================================================ tampilan
-HALAMAN = [
-    ("beranda", "🏠 Beranda"),
-    ("form", "📝 Skrining 1 Orang"),
-    ("csv", "📂 Unggah CSV (Banyak Orang)"),
-    ("segmen", "📊 Profil Segmen Pola Makan"),
-]
-
-LANGKAH_FORM = [
-    "1. Data diri",
-    "2. Asupan makan harian",
-    "3. Kebiasaan makan",
-    "4. Suplemen",
-    "5. Aktivitas fisik",
-    "6. Hasil skrining",
-]
+def batang(nilai, teks):
+    """Batang horizontal berwarna, urut Normal -> Overweight -> Obesitas.
+    nilai: dict kelas -> lebar (0–1); teks: dict kelas -> tulisan di kanan."""
+    for k, v in nilai.items():
+        st.markdown(f"<div style='display:flex;align-items:center;gap:10px;margin:4px 0'>"
+                    f"<span style='width:95px'>{k}</span>"
+                    f"<div style='flex:1;background:#e5e7eb;border-radius:6px;height:16px'>"
+                    f"<div style='width:{v * 100:.1f}%;background:{WARNA[k]};height:16px;border-radius:6px'></div></div>"
+                    f"<span style='width:70px;text-align:right'>{teks[k]}</span></div>", unsafe_allow_html=True)
 
 
-def suntik_css():
-    st.markdown("""
-    <style>
-    .block-container {
-        padding-top: 1.6rem;
-        padding-bottom: 2.5rem;
-        max-width: 1080px;
-    }
-    .hero-box {
-        background: linear-gradient(135deg, #0f766e 0%, #0d9488 55%, #14b8a6 100%);
-        color: #ffffff;
-        padding: 1.75rem 2rem;
-        border-radius: 16px;
-        margin-bottom: 1.1rem;
-        box-shadow: 0 8px 24px rgba(15, 118, 110, 0.18);
-    }
-    .hero-title {
-        font-size: 1.85rem;
-        font-weight: 800;
-        line-height: 1.25;
-        margin: 0 0 0.4rem 0;
-    }
-    .hero-sub {
-        font-size: 0.96rem;
-        opacity: 0.94;
-        margin: 0;
-    }
-    .badge-slide {
-        display: inline-block;
-        padding: 0.22rem 0.7rem;
-        border-radius: 999px;
-        font-size: 0.78rem;
-        font-weight: 600;
-        background: rgba(255, 255, 255, 0.18);
-        margin-bottom: 0.6rem;
-    }
-    .hasil-box {
-        padding: 1.25rem 1.4rem;
-        border-radius: 14px;
-        margin-bottom: 0.6rem;
-    }
-    .bar-wrap {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        margin: 8px 0;
-    }
-    .bar-track {
-        flex: 1;
-        background: rgba(148, 163, 184, 0.25);
-        border-radius: 999px;
-        height: 16px;
-        overflow: hidden;
-    }
-    .bar-fill {
-        height: 16px;
-        border-radius: 999px;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-
-
-def nilai_awal_isian(median):
-    """Nilai awal 21 isian diambil dari median data latih (sama seperti versi awal)."""
-    awal = {"umur": int(median["umur"]), "jenis_kelamin": 1}
-    for c in ANGKA:
-        if c != "umur":
-            awal[c] = float(round(median[c]))
-    for c in YA_TIDAK:
-        if c != "jenis_kelamin":
-            awal[c] = 1 if median[c] >= 0.5 else 0
-    return awal
-
-
-def inisialisasi_state(median):
-    if "halaman" not in st.session_state:
-        st.session_state["halaman"] = "beranda"
-    if "langkah_form" not in st.session_state:
-        st.session_state["langkah_form"] = 0
-    if "isian_form" not in st.session_state:
-        st.session_state["isian_form"] = nilai_awal_isian(median)
-
-
-def simpan_input_aktif():
-    """Menyalin nilai widget yang baru diubah ke isian_form sebelum pindah slide/halaman."""
-    if "isian_form" not in st.session_state:
-        return
-    isian = st.session_state["isian_form"]
-    if "inp_umur" in st.session_state:
-        isian["umur"] = st.session_state["inp_umur"]
-    if "inp_jenis_kelamin" in st.session_state:
-        isian["jenis_kelamin"] = 1 if st.session_state["inp_jenis_kelamin"] == "Laki-laki" else 0
-    for c in ANGKA:
-        if c != "umur" and f"inp_{c}" in st.session_state:
-            isian[c] = st.session_state[f"inp_{c}"]
-    for c in YA_TIDAK:
-        if c != "jenis_kelamin" and f"inp_{c}" in st.session_state:
-            isian[c] = {"Ya": 1, "Tidak": 0}.get(st.session_state[f"inp_{c}"])
-
-
-def pindah_halaman(kode):
-    simpan_input_aktif()
-    st.session_state["halaman"] = kode
-
-
-def pindah_langkah(langkah):
-    simpan_input_aktif()
-    st.session_state["langkah_form"] = langkah
-
-
-def reset_form(median):
-    st.session_state["isian_form"] = nilai_awal_isian(median)
-    for k in list(st.session_state.keys()):
-        if k.startswith("inp_"):
-            del st.session_state[k]
-    st.session_state["langkah_form"] = 0
-
-
-def tampil_bar_kelas(peluang):
-    for k, p in peluang.items():
-        st.markdown(
-            f"<div class='bar-wrap'>"
-            f"<span style='width:95px;font-weight:600'>{k}</span>"
-            f"<div class='bar-track'>"
-            f"<div class='bar-fill' style='width:{p * 100:.1f}%;background:{WARNA[k]}'></div></div>"
-            f"<span style='width:52px;text-align:right;font-weight:600'>{p:.0%}</span></div>",
-            unsafe_allow_html=True,
-        )
-
-
-def tampil_beranda(pk, latih):
-    st.markdown(
-        f"<div class='hero-box'>"
-        f"<div class='badge-slide'>Prototype Skrining · Multi-Halaman</div>"
-        f"<div class='hero-title'>🥗 Skrining Tingkat Obesitas dari Kebiasaan Sehari-hari</div>"
-        f"<p class='hero-sub'>Model: {pk['nama']} + K-Means ({pk['K']} segmen pola makan) · data NHANES 2017–2018</p>"
-        f"</div>",
-        unsafe_allow_html=True,
-    )
-    st.warning("Hasil ini hanya **skrining awal**, bukan diagnosis. Untuk kepastian, ukur berat & tinggi badan "
-               "dan konsultasikan dengan tenaga kesehatan.")
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Responden data latih", f"{len(latih):,} orang")
-    m2.metric("Isian pengguna", f"{len(KOLOM_INPUT)} kolom")
-    m3.metric("Fitur model", f"{len(pk['fitur'])} fitur")
-    m4.metric("Segmen pola makan", f"{pk['K']} segmen")
-
-    st.subheader("Pilih halaman skrining")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        with st.container(border=True):
-            st.markdown("### 📝 Skrining 1 Orang")
-            st.write("Isi form bertahap dalam 5 slide singkat (data diri, asupan makan, kebiasaan makan, suplemen, aktivitas fisik) untuk melihat hasil prediksi dan saran.")
-            st.button("Mulai Skrining 1 Orang", type="primary", width="stretch",
-                      on_click=pindah_halaman, args=("form",))
-    with c2:
-        with st.container(border=True):
-            st.markdown("### 📂 Unggah CSV")
-            st.write("Untuk memprediksi **banyak orang sekaligus**. Unduh template, isi satu baris per orang, lalu unggah dan unduh hasilnya.")
-            st.button("Buka Mode Unggah CSV", width="stretch",
-                      on_click=pindah_halaman, args=("csv",))
-    with c3:
-        with st.container(border=True):
-            st.markdown("### 📊 Profil Segmen")
-            st.write(f"Lihat ringkasan {pk['K']} segmen pola makan dari responden data latih NHANES beserta proporsi obesitas di tiap segmen.")
-            st.button("Lihat Profil Segmen", width="stretch",
-                      on_click=pindah_halaman, args=("segmen",))
-
-    with st.container(border=True):
-        st.markdown("**Sebaran kelas pada data latih NHANES**")
-        prop = latih["tingkat_obesitas"].value_counts(normalize=True).reindex(pk["kelas"], fill_value=0)
-        tampil_bar_kelas(prop.to_dict())
+CATATAN_YAKIN = {
+    "Rendah": "Keyakinan model **rendah**: peluang kelas teratas di bawah 50% atau hampir sama dengan kelas lain. "
+              "Hasil sebaiknya dipastikan dengan menimbang berat dan mengukur tinggi badan.",
+    "Sedang": "Keyakinan model **sedang**. Tetap pastikan dengan menimbang berat dan mengukur tinggi badan.",
+    "Tinggi": "Keyakinan model **cukup tinggi**, tetapi tetap bukan diagnosis.",
+}
 
 
 def tampil_satu(pk, latih, median):
-    isian = st.session_state["isian_form"]
-    langkah = st.session_state["langkah_form"]
-
-    st.header("📝 Skrining 1 Orang")
     st.write("Nilai awal adalah nilai tengah (median) responden NHANES, jadi kalau tidak tahu angkanya, biarkan saja. "
              "Untuk pertanyaan Ya/Tidak, pilih **Tidak tahu** jika tidak yakin.")
+    isian = {}
+    with st.form("form"):
+        st.subheader("1. Data diri")
+        isian["umur"] = st.number_input(ANGKA["umur"][0], 20, 80, int(median["umur"]), 1)
+        jk = st.radio("Jenis kelamin", ["Laki-laki", "Perempuan"], horizontal=True)
+        isian["jenis_kelamin"] = 1 if jk == "Laki-laki" else 0
 
-    # Bar navigasi langkah (slide) di bagian atas
-    st.progress((langkah + 1) / len(LANGKAH_FORM), text=f"Slide {langkah + 1} dari {len(LANGKAH_FORM)}: {LANGKAH_FORM[langkah]}")
-    cols_step = st.columns(len(LANGKAH_FORM))
-    for idx, label in enumerate(LANGKAH_FORM):
-        cols_step[idx].button(
-            label,
-            key=f"step_nav_{idx}",
-            type="primary" if idx == langkah else "secondary",
-            width="stretch",
-            on_click=pindah_langkah,
-            args=(idx,),
-        )
+        def angka(kolom, wadah=st):
+            label, lo, hi, step = ANGKA[kolom]
+            isian[kolom] = wadah.number_input(label, min_value=float(lo), max_value=float(hi), step=float(step),
+                                              value=float(round(median[kolom])), format="%.0f", help=BANTUAN.get(kolom))
 
-    def angka(kolom, wadah=st):
-        label, lo, hi, step = ANGKA[kolom]
-        k = f"inp_{kolom}"
-        if k not in st.session_state:
-            st.session_state[k] = float(isian[kolom])
-        val = wadah.number_input(
-            label, min_value=float(lo), max_value=float(hi), step=float(step),
-            format="%.0f", help=BANTUAN.get(kolom), key=k,
-        )
-        isian[kolom] = val
+        def ya_tidak(kolom, wadah=st):
+            p = wadah.radio(YA_TIDAK[kolom], ["Ya", "Tidak", "Tidak tahu"], horizontal=True,
+                            index=0 if median[kolom] >= 0.5 else 1, key=kolom, help=BANTUAN.get(kolom))
+            isian[kolom] = {"Ya": 1, "Tidak": 0}.get(p)
 
-    def ya_tidak(kolom, wadah=st):
-        k = f"inp_{kolom}"
-        if k not in st.session_state:
-            cur = isian[kolom]
-            st.session_state[k] = "Ya" if cur == 1 else ("Tidak" if cur == 0 else "Tidak tahu")
-        p = wadah.radio(YA_TIDAK[kolom], ["Ya", "Tidak", "Tidak tahu"], horizontal=True,
-                        help=BANTUAN.get(kolom), key=k)
-        isian[kolom] = {"Ya": 1, "Tidak": 0}.get(p)
+        st.subheader("2. Asupan makan harian")
+        st.info("Isian gizi (gram per hari) idealnya diisi dengan bantuan ahli gizi atau aplikasi pencatat makanan. "
+                "Arahkan kursor ke ikon ⓘ untuk melihat contoh takaran.")
+        k1, k2 = st.columns(2)
+        for i, c in enumerate(["kalori", "protein", "karbo", "gula", "lemak", "serat", "air_putih"]):
+            angka(c, k1 if i % 2 == 0 else k2)
+        st.subheader("3. Kebiasaan makan")
+        for c in ["makan_luar_rumah_mgg", "fastfood_mgg", "makanan_siapsaji_bln", "makanan_beku_bln"]:
+            angka(c)
+        st.subheader("4. Suplemen")
+        ya_tidak("pakai_suplemen")
+        angka("jumlah_suplemen")
+        st.subheader("5. Aktivitas fisik")
+        for c in ["aktivitas_berat_kerja", "aktivitas_sedang_kerja", "jalan_sepeda", "olahraga_berat", "olahraga_sedang"]:
+            ya_tidak(c)
+        angka("menit_duduk_hari")
+        kirim = st.form_submit_button("Prediksi", type="primary", use_container_width=True)
 
-    # ---- Slide 1..5: Input bertahap ----
-    if langkah < 5:
-        with st.container(border=True):
-            if langkah == 0:
-                st.subheader("1. Data diri")
-                c1, c2 = st.columns(2)
-                if "inp_umur" not in st.session_state:
-                    st.session_state["inp_umur"] = int(isian["umur"])
-                isian["umur"] = c1.number_input(ANGKA["umur"][0], 20, 80, step=1, key="inp_umur")
-                if "inp_jenis_kelamin" not in st.session_state:
-                    st.session_state["inp_jenis_kelamin"] = "Laki-laki" if isian["jenis_kelamin"] == 1 else "Perempuan"
-                jk = c2.radio("Jenis kelamin", ["Laki-laki", "Perempuan"], horizontal=True, key="inp_jenis_kelamin")
-                isian["jenis_kelamin"] = 1 if jk == "Laki-laki" else 0
-
-            elif langkah == 1:
-                st.subheader("2. Asupan makan harian")
-                st.info("Isian gizi (gram per hari) idealnya diisi dengan bantuan ahli gizi atau aplikasi pencatat makanan. "
-                        "Arahkan kursor ke ikon ⓘ untuk melihat contoh takaran.")
-                k1, k2 = st.columns(2)
-                for i, c in enumerate(["kalori", "protein", "karbo", "gula", "lemak", "serat", "air_putih"]):
-                    angka(c, k1 if i % 2 == 0 else k2)
-
-            elif langkah == 2:
-                st.subheader("3. Kebiasaan makan")
-                k1, k2 = st.columns(2)
-                for i, c in enumerate(["makan_luar_rumah_mgg", "fastfood_mgg", "makanan_siapsaji_bln", "makanan_beku_bln"]):
-                    angka(c, k1 if i % 2 == 0 else k2)
-
-            elif langkah == 3:
-                st.subheader("4. Suplemen")
-                k1, k2 = st.columns(2)
-                ya_tidak("pakai_suplemen", k1)
-                angka("jumlah_suplemen", k2)
-
-            elif langkah == 4:
-                st.subheader("5. Aktivitas fisik")
-                k1, k2 = st.columns(2)
-                for i, c in enumerate(["aktivitas_berat_kerja", "aktivitas_sedang_kerja", "jalan_sepeda", "olahraga_berat", "olahraga_sedang"]):
-                    ya_tidak(c, k1 if i % 2 == 0 else k2)
-                angka("menit_duduk_hari", k2)
-
-        # Tombol navigasi antar slide
-        nav1, nav2, nav3, nav4 = st.columns([1.2, 1.3, 1.3, 1.4])
-        nav1.button("⬅️ Sebelumnya", disabled=(langkah == 0), width="stretch",
-                    on_click=pindah_langkah, args=(max(0, langkah - 1),))
-        nav2.button("↺ Reset ke Nilai Tengah", width="stretch",
-                    on_click=reset_form, args=(median,))
-        if langkah < 4:
-            nav3.button("Selanjutnya ➡️", type="primary", width="stretch",
-                        on_click=pindah_langkah, args=(langkah + 1,))
-            nav4.button("⚡ Langsung Prediksi", width="stretch",
-                        on_click=pindah_langkah, args=(5,))
-        else:
-            nav3.button("Prediksi", type="primary", width="stretch",
-                        on_click=pindah_langkah, args=(5,))
-            nav4.empty()
+    if not kirim:
         return
-
-    # ---- Slide 6: Hasil Prediksi ----
     pesan = peringatan(pd.Series(isian))
     if pesan:
         st.warning("**Perhatian:**\n" + "\n".join(f"- {m}" for m in pesan))
@@ -497,59 +284,45 @@ def tampil_satu(pk, latih, median):
     kelas, peluang, seg = prediksi(X, pk)
     nama = nama_segmen(latih, pk["fitur_kmeans"])
 
+    st.divider()
     st.subheader("Hasil")
-    col_kiri, col_kanan = st.columns([1, 1.2])
-    with col_kiri:
-        st.markdown(
-            f"<div class='hasil-box' style='background:{WARNA[kelas]}1a;border:2px solid {WARNA[kelas]}'>"
-            f"<span style='font-size:15px'>Perkiraan tingkat obesitas</span><br>"
-            f"<span style='font-size:32px;font-weight:800;color:{WARNA[kelas]}'>{kelas}</span>"
-            f"<span style='font-size:15px'> (peluang {peluang[kelas]:.0%})</span></div>",
-            unsafe_allow_html=True,
-        )
-    with col_kanan:
-        with st.container(border=True):
-            st.markdown("**Peluang tiap kelas**")
-            tampil_bar_kelas(peluang)
-
-    with st.container(border=True):
-        st.markdown(f"**Segmen pola makan kamu: Segmen {seg + 1}** — {nama[seg]}")
-        g = latih[latih["segmen"] == seg]
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Anggota segmen", f"{len(g):,} orang")
-        c2.metric("% obesitas di segmen", f"{g['obesitas_biner'].mean():.0%}")
-        c3.metric("% obesitas semua responden", f"{latih['obesitas_biner'].mean():.0%}")
-
-    with st.container(border=True):
-        st.markdown("**Saran umum**")
-        for s in saran(X.fillna(median)):
-            st.markdown(f"- {s}")
-
+    st.markdown(f"<div style='padding:16px;border-radius:10px;background:{WARNA[kelas]}1a;"
+                f"border:2px solid {WARNA[kelas]}'><span style='font-size:15px'>Perkiraan tingkat obesitas</span><br>"
+                f"<span style='font-size:30px;font-weight:700;color:{WARNA[kelas]}'>{kelas}</span>"
+                f"<span style='font-size:15px'> (peluang {peluang[kelas]:.0%})</span></div>", unsafe_allow_html=True)
+    st.markdown("**Peluang tiap kelas**")
+    batang(peluang, {k: f"{p:.0%}" for k, p in peluang.items()})   # urutan Normal -> Overweight -> Obesitas
+    yakin = keyakinan(peluang)
+    (st.warning if yakin == "Rendah" else st.info)(CATATAN_YAKIN[yakin])
+    with st.expander("Cara membaca hasil"):
+        st.markdown("- Ketiga peluang dijumlahkan = 100%. Hasil akhir adalah kelas dengan peluang **tertinggi**.\n"
+                    "- Contoh: Obesitas 44% artinya, dari 100 orang NHANES dengan kebiasaan mirip, model "
+                    "memperkirakan sekitar 44 orang obesitas.\n"
+                    "- Model sengaja dibuat lebih peka terhadap Obesitas (untuk skrining), sehingga orang dengan "
+                    "berat normal juga bisa ditandai Obesitas. Umur dan aktivitas fisik paling memengaruhi hasil.")
+    st.write("")
+    st.markdown(f"**Segmen pola makan kamu: Segmen {seg + 1}** — {nama[seg]}")
+    g = latih[latih["segmen"] == seg]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Anggota segmen", f"{len(g):,} orang")
+    c2.metric("% obesitas di segmen", f"{g['obesitas_biner'].mean():.0%}")
+    c3.metric("% obesitas semua responden", f"{latih['obesitas_biner'].mean():.0%}")
+    st.markdown("**Saran umum**")
+    for s in saran(X.fillna(median)):
+        st.markdown(f"- {s}")
     with st.expander("Lihat data yang dipakai model"):
-        st.dataframe(X.T.rename(columns={0: "nilai"}).round(1), width="stretch")
-
-    b1, b2 = st.columns(2)
-    b1.button("⬅️ Ubah Isian", width="stretch", on_click=pindah_langkah, args=(4,))
-    b2.button("🔄 Skrining Baru (Reset)", type="primary", width="stretch", on_click=reset_form, args=(median,))
+        st.dataframe(X.T.rename(columns={0: "nilai"}).round(1))
 
 
 def tampil_csv(pk, latih, median):
-    st.header("📂 Unggah CSV (Banyak Orang)")
     st.write("Untuk memprediksi **banyak orang sekaligus**. Unduh template, isi satu baris per orang, lalu unggah. "
-             "Kolom Ya/Tidak diisi **1** (ya) atau **0** (tidak); `jenis_kelamin` 1 = laki-laki, 0 = perempuan.")
-
-    k1, k2 = st.columns(2)
-    with k1:
-        with st.container(border=True):
-            st.markdown("**Langkah 1 · Unduh Template**")
-            contoh = pd.DataFrame([median[KOLOM_INPUT].round(0)] * 3).reset_index(drop=True)
-            st.download_button("Unduh template CSV", contoh.to_csv(index=False).encode("utf-8"),
-                               "template_skrining_obesitas.csv", "text/csv", width="stretch")
-    with k2:
-        with st.container(border=True):
-            st.markdown("**Langkah 2 · Unggah File CSV**")
-            berkas = st.file_uploader("Unggah file CSV", type="csv", label_visibility="collapsed")
-
+             "Kolom Ya/Tidak diisi **1** (ya) atau **0** (tidak); `jenis_kelamin` 1 = laki-laki, 0 = perempuan. "
+             "Kolom tambahan (mis. `nama`) akan ikut ditampilkan; jika ada kolom `label_asli` "
+             "(Normal/Overweight/Obesitas), hasil prediksi akan dibandingkan dengannya.")
+    contoh = pd.DataFrame([median[KOLOM_INPUT].round(0)] * 3).reset_index(drop=True)
+    st.download_button("Unduh template CSV", contoh.to_csv(index=False).encode("utf-8"),
+                       "template_skrining_obesitas.csv", "text/csv")
+    berkas = st.file_uploader("Unggah file CSV", type="csv")
     if berkas is None:
         return
     try:
@@ -563,92 +336,55 @@ def tampil_csv(pk, latih, median):
         return
     if pesan:
         st.warning("**Perhatian:**\n" + "\n".join(f"- {m}" for m in pesan))
-    hasil = pd.concat([data.reset_index(drop=True), prediksi_banyak(siapkan_data(bersih, pk["fitur"]), pk)], axis=1)
+    pred = prediksi_banyak(siapkan_data(bersih, pk["fitur"]), pk)
+    pred["keyakinan"] = [keyakinan(dict(zip(pk["kelas"], r))) for r in pred[[f"peluang_{k}" for k in pk["kelas"]]].values]
+    data = data.reset_index(drop=True).drop(columns=[c for c in pred.columns if c in data.columns])
+    hasil = pd.concat([data, pred], axis=1)
+    hasil.index = hasil.index + 1                       # nomor baris mulai dari 1
     st.success(f"{len(hasil)} baris berhasil diprediksi.")
 
     jml = hasil["prediksi"].value_counts().reindex(pk["kelas"], fill_value=0)
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total baris", f"{len(hasil):,}")
-    m2.metric("Normal", f"{int(jml['Normal'])} orang")
-    m3.metric("Overweight", f"{int(jml['Overweight'])} orang")
-    m4.metric("Obesitas", f"{int(jml['Obesitas'])} orang")
+    kolom = st.columns(4)
+    kolom[0].metric("Total baris", len(hasil))
+    for i, k in enumerate(pk["kelas"]):
+        kolom[i + 1].metric(k, f"{jml[k]} orang")
+    st.markdown("**Jumlah prediksi per kelas**")
+    batang({k: jml[k] / len(hasil) for k in pk["kelas"]}, {k: f"{jml[k]} ({jml[k] / len(hasil):.0%})" for k in pk["kelas"]})
+    rendah = int((hasil["keyakinan"] == "Rendah").sum())
+    if rendah:
+        st.caption(f"{rendah} dari {len(hasil)} baris memiliki keyakinan model rendah; hasilnya perlu dipastikan "
+                   "dengan pengukuran berat dan tinggi badan.")
 
-    st.markdown("**Ringkasan:** " + ", ".join(f"{k} {v} orang" for k, v in jml.items()))
-    st.bar_chart(jml)
-    st.dataframe(hasil[["prediksi", "segmen"] + [f"peluang_{k}" for k in pk["kelas"]] + KOLOM_INPUT[:3]],
-                 width="stretch")
+    tambahan = [c for c in data.columns if c not in KOLOM_INPUT]       # mis. kolom nama/skenario/label_asli
+    st.markdown("**Hasil per baris**")
+    st.dataframe(hasil[tambahan + ["prediksi", "keyakinan", "segmen"] + [f"peluang_{k}" for k in pk["kelas"]]
+                       + KOLOM_INPUT[:3]])
+
+    if "label_asli" in hasil.columns:
+        benar, tabel = evaluasi_label(hasil["label_asli"].astype(str).str.strip(), hasil["prediksi"], pk["kelas"])
+        if benar is not None:
+            st.markdown("**Perbandingan dengan label asli**")
+            st.write(f"Prediksi yang sama dengan label asli: **{benar:.0%}**")
+            st.dataframe(tabel)
     st.download_button("Unduh hasil prediksi (CSV)", hasil.to_csv(index=False).encode("utf-8"),
-                       "hasil_skrining_obesitas.csv", "text/csv", type="primary")
-
-
-def tampil_segmen(pk, latih):
-    st.header("📊 Profil Segmen Pola Makan")
-    st.write(f"Ringkasan **{pk['K']} segmen pola makan** hasil K-Means pada data latih NHANES 2017–2018 ({len(latih):,} responden).")
-
-    nama = nama_segmen(latih, pk["fitur_kmeans"])
-    rata_obes = latih["obesitas_biner"].mean() * 100
-
-    baris = []
-    for s in sorted(nama):
-        g = latih[latih["segmen"] == s]
-        baris.append({
-            "Segmen": f"Segmen {s + 1}",
-            "Ciri utama": nama[s],
-            "Jumlah anggota": len(g),
-            "% Obesitas": round(g["obesitas_biner"].mean() * 100, 1),
-            "Rata-rata energi (kkal)": round(g["kalori"].mean(), 0),
-            "Rata-rata serat (g)": round(g["serat"].mean(), 1),
-            "Fast food (/mgg)": round(g["fastfood_mgg"].mean(), 1),
-        })
-    df_seg = pd.DataFrame(baris)
-
-    c1, c2 = st.columns([1.15, 1])
-    with c1:
-        with st.container(border=True):
-            st.markdown(f"**Proporsi obesitas per segmen** (rata-rata semua responden: {rata_obes:.1f}%)")
-            st.bar_chart(df_seg.set_index("Segmen")["% Obesitas"])
-    with c2:
-        with st.container(border=True):
-            st.markdown("**Daftar segmen pola makan**")
-            for r in baris:
-                st.markdown(f"- **{r['Segmen']}** ({r['Jumlah anggota']:,} orang · {r['% Obesitas']:.0f}% obesitas): {r['Ciri utama']}")
-
-    st.dataframe(df_seg, width="stretch", hide_index=True)
+                       "hasil_skrining_obesitas.csv", "text/csv")
 
 
 def main():
-    st.set_page_config(page_title="Skrining Tingkat Obesitas", page_icon="🥗", layout="wide",
-                       initial_sidebar_state="expanded")
-    suntik_css()
+    st.set_page_config(page_title="Prediksi Tingkat Obesitas", page_icon="🥗", layout="centered")
     pk, latih = st.cache_resource(muat_semua)()
     median = latih[pk["fitur"]].median()
-    inisialisasi_state(median)
 
-    with st.sidebar:
-        st.title("🥗 Skrining Obesitas")
-        st.caption(f"Model: {pk['nama']} + K-Means ({pk['K']} segmen)")
-        st.divider()
-        for kode, label in HALAMAN:
-            st.button(
-                label,
-                key=f"nav_{kode}",
-                type="primary" if st.session_state["halaman"] == kode else "secondary",
-                width="stretch",
-                on_click=pindah_halaman,
-                args=(kode,),
-            )
-        st.divider()
-        st.info("Hasil aplikasi ini hanya **skrining awal**, bukan pengganti diagnosis tenaga kesehatan.")
-
-    hal = st.session_state["halaman"]
-    if hal == "beranda":
-        tampil_beranda(pk, latih)
-    elif hal == "form":
+    st.title("🥗 Prediksi Tingkat Obesitas")
+    st.markdown("Skrining awal berdasarkan **pola makan, suplemen, dan aktivitas fisik**.")
+    st.caption(f"Model: {pk['nama']} + K-Means ({pk['K']} segmen pola makan) · data NHANES 2017–2018")
+    st.warning("Hasil ini hanya **skrining awal**, bukan diagnosis. Untuk kepastian, ukur berat & tinggi badan "
+               "dan konsultasikan dengan tenaga kesehatan.")
+    tab1, tab2 = st.tabs(["Isi form (1 orang)", "Unggah CSV (banyak orang)"])
+    with tab1:
         tampil_satu(pk, latih, median)
-    elif hal == "csv":
+    with tab2:
         tampil_csv(pk, latih, median)
-    else:
-        tampil_segmen(pk, latih)
 
 
 if __name__ == "__main__":
